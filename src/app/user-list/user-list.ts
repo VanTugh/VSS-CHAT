@@ -1,9 +1,9 @@
 import { CommonModule } from '@angular/common';
-import { Component, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
 import { UserService } from '../services/user';
-
+import { Component, OnInit, OnDestroy } from '@angular/core'; 
+import { Subscription } from 'rxjs'; // Import Subscription
 import {
   User,
   CreateUserRequest
@@ -19,110 +19,56 @@ import {
   templateUrl: './user-list.html',
   styleUrls: ['./user-list.scss']
 })
-export class UserList implements OnInit {
-
-  // ==========================================
+export class UserList implements OnInit , OnDestroy {
+  // 1. Tạo MỘT CÁI GIỎ chứa tất cả Subscription
+  private subs = new Subscription();
   // USER DATA
-  // ==========================================
-
   users: User[] = [];
-
   filteredUsers: User[] = [];
-
-  // ==========================================
   // UI STATE
-  // ==========================================
-
   isLoading = false;
-
   errorMessage = '';
-
-  // ==========================================
   // SEARCH
-  // ==========================================
-
   searchKeyword = '';
-
-  // ==========================================
   // PAGINATION
-  // ==========================================
-
   currentPage = 1;
-
   totalPages = 1;
-
-  // ==========================================
   // ADD USER
-  // ==========================================
-
 isAddUserModalOpen = false;
-
 isCreatingUser = false;
-
 createUserError = '';
-
 addUserForm = {
   name: '',
   job: ''
 };
-
-  // ==========================================
   // EDIT USER
-  // ==========================================
-
   isEditUserModalOpen = false;
-
   isUpdatingUser = false;
-
   updateUserError = '';
-
   selectedUser: User | null = null;
-
   editUserForm = {
     name: '',
     job: ''
   };
-
-  // ==========================================
   // CONSTRUCTOR
-  // ==========================================
-
   constructor(
     private userService: UserService
   ) {}
-
-  // ==========================================
   // INIT
-  // ==========================================
-
   ngOnInit(): void {
-
     this.loadUsers();
-
   }
-
-  // ==========================================
   // GET USERS
-  // ==========================================
-
   loadUsers(): void {
-
     console.log(
       '[UserList] Loading users...'
     );
-
     this.isLoading = true;
-
     this.errorMessage = '';
-
-    this.userService
+    this.subs.add( this.userService
       .getUsers(this.currentPage)
       .subscribe({
-
-        // --------------------------------------
         // SUCCESS
-        // --------------------------------------
-
         next: (response) => {
 
           console.log(
@@ -145,11 +91,7 @@ addUserForm = {
           this.isLoading = false;
 
         },
-
-        // --------------------------------------
         // ERROR
-        // --------------------------------------
-
         error: (error) => {
 
           console.error(
@@ -161,17 +103,11 @@ addUserForm = {
             'Không thể tải danh sách người dùng. Vui lòng thử lại.';
 
           this.isLoading = false;
-
         }
-
-      });
-
+      })
+    );
   }
-
-  // ==========================================
   // SEARCH
-  // ==========================================
-
   onSearch(): void {
 
     const keyword =
@@ -319,7 +255,7 @@ closeAddUserModal(): void {
     this.createUserError = '';
 
     this.isCreatingUser = true;
-
+    this.subs.add(
     this.userService
       .createUser({
         name,
@@ -389,8 +325,8 @@ closeAddUserModal(): void {
 
         }
 
-      });
-
+      })
+    );
   }
 
   // ==========================================
@@ -454,60 +390,34 @@ closeAddUserModal(): void {
     };
 
   }
-
-  // ==========================================
   // SUBMIT UPDATE USER
-  // ==========================================
-
   submitUpdateUser(): void {
-
     if (!this.selectedUser) {
-
       return;
-
     }
-
     console.log(
       '[UserList] Updating user:',
       this.selectedUser.id
     );
-
     const name =
       this.editUserForm.name.trim();
-
     const job =
       this.editUserForm.job.trim();
-
-    // ----------------------------------------
     // VALIDATE
-    // ----------------------------------------
-
     if (!name) {
-
       this.updateUserError =
         'Vui lòng nhập tên người dùng.';
-
       return;
-
     }
-
     if (!job) {
-
       this.updateUserError =
         'Vui lòng nhập công việc.';
-
       return;
-
     }
-
     this.updateUserError = '';
-
     this.isUpdatingUser = true;
-
-    // ----------------------------------------
     // PUT API
-    // ----------------------------------------
-
+    this.subs.add(
     this.userService
       .updateUser(
         this.selectedUser.id,
@@ -606,7 +516,8 @@ closeAddUserModal(): void {
 
         }
 
-      });
+      })
+    );
 
   }
 
@@ -635,7 +546,7 @@ closeAddUserModal(): void {
 
   this.isLoading = true;
   this.errorMessage = '';
-
+  this.subs.add(
   this.userService
     .deleteUser(user.id)
     .subscribe({
@@ -687,7 +598,8 @@ closeAddUserModal(): void {
         this.isLoading = false;
       }
 
-    });
+    })
+  );
 }
 
   // ==========================================
@@ -705,81 +617,7 @@ closeAddUserModal(): void {
       'assets/default-avatar.png';
 
   }
-submitAddUser(): void {
-
-  console.log(
-    '[UserList] Creating user:',
-    this.addUserForm
-  );
-
-  // -----------------------------
-  // VALIDATE
-  // -----------------------------
-
-  const name =
-    this.addUserForm.name.trim();
-
-  const job =
-    this.addUserForm.job.trim();
-
-  if (!name || !job) {
-
-    this.createUserError =
-      'Vui lòng nhập đầy đủ thông tin.';
-
-    return;
+ngOnDestroy(): void {
+      this.subs.unsubscribe();
   }
-
-  // -----------------------------
-  // LOADING
-  // -----------------------------
-
-  this.isCreatingUser = true;
-
-  this.createUserError = '';
-
-  // -----------------------------
-  // CALL API
-  // -----------------------------
-
-  this.userService
-    .createUser({
-      name,
-      job
-    })
-    .subscribe({
-
-      next: (response) => {
-
-        console.log(
-          '[UserList] User created:',
-          response
-        );
-
-        this.isCreatingUser = false;
-
-        this.isAddUserModalOpen = false;
-
-        // Tải lại danh sách
-        this.loadUsers();
-
-      },
-
-      error: (error) => {
-
-        console.error(
-          '[UserList] Create user failed:',
-          error
-        );
-
-        this.isCreatingUser = false;
-
-        this.createUserError =
-          'Không thể tạo người dùng. Vui lòng thử lại.';
-
-      }
-
-    });
-
-}
 }
