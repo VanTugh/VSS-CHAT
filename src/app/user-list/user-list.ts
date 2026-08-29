@@ -2,7 +2,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { UserService } from '../services/user';
 import { Component, OnInit, OnDestroy } from '@angular/core'; 
-import { Subscription, map, BehaviorSubject } from 'rxjs'; // Import thêm BehaviorSubject
+import { Subscription, map, BehaviorSubject, debounceTime,Subject } from 'rxjs'; // Import thêm BehaviorSubject
 import {
   User,
   CreateUserRequest
@@ -27,6 +27,11 @@ export class UserList implements OnInit , OnDestroy {
   // ==========================================
   private usersSubject = new BehaviorSubject<User[]>([]);
   public users$ = this.usersSubject.asObservable();
+
+  searchKeyword = '';
+  
+  // ĐOẠN MỚI THÊM: "Microphone" để hứng phím gõ
+  private searchSubject = new Subject<string>();
   
   // Dữ liệu dùng để hiển thị ra HTML
   filteredUsers: User[] = [];
@@ -35,7 +40,6 @@ export class UserList implements OnInit , OnDestroy {
   isLoading = false;
   errorMessage = '';
   // SEARCH
-  searchKeyword = '';
   // PAGINATION
   currentPage = 1;
   totalPages = 1;
@@ -95,12 +99,17 @@ export class UserList implements OnInit , OnDestroy {
 
     // 3. LẮNG NGHE KHO TRẠNG THÁI ĐỂ CẬP NHẬT GIAO DIỆN
     this.subs.add(
-      this.users$.subscribe(() => {
-        // Mỗi khi kho dữ liệu gốc (usersSubject) thay đổi, 
-        // ta tự động chạy lại hàm Search để đồng bộ mảng hiển thị (filteredUsers).
-        this.onSearch(); 
-      })
-    );
+    this.searchSubject.pipe(
+      debounceTime(500) // Khúc này là phép thuật: Đợi 500ms im lặng mới chạy tiếp
+    ).subscribe(keyword => {
+      console.log('[Search] Đã ngừng gõ, bắt đầu lọc:', keyword);
+      this.searchKeyword = keyword; 
+      this.onSearch(); // Gọi hàm lọc mảng
+    })
+  );
+  }
+  onKeywordChange(keyword: string): void {
+    this.searchSubject.next(keyword);
   }
 
   // GET USERS
