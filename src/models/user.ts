@@ -29,3 +29,7 @@ export interface UpdateUserRequest {
   name: string;
   job: string;
 }
+export type UserChangeEvent = {
+  type: 'created' | 'updated' | 'deleted';
+  user: User;
+};
