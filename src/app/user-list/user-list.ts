@@ -2,7 +2,8 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { UserService } from '../services/user';
 import { Component, OnInit, OnDestroy } from '@angular/core'; 
-import { Subscription, map, BehaviorSubject, debounceTime,Subject } from 'rxjs'; // Import thêm BehaviorSubject
+// ĐÃ XÓA Subscription, THÊM takeUntil
+import { map, BehaviorSubject, debounceTime, Subject, distinctUntilChanged, filter, switchMap, concatMap, takeUntil } from 'rxjs'; 
 import {
   User,
   CreateUserRequest
@@ -19,49 +20,41 @@ import {
   styleUrls: ['./user-list.scss']
 })
 export class UserList implements OnInit , OnDestroy {
-  // 1. Tạo MỘT CÁI GIỎ chứa tất cả Subscription
-  private subs = new Subscription();
+  
+  // ==========================================
+  // RXJS LIFECYCLE (THAY THẾ SUBSCRIPTION BAG)
+  // ==========================================
+  private destroy$ = new Subject<void>();
 
   // ==========================================
-  // KHO TRẠNG THÁI (STATE) - THAY THẾ MẢNG USERS CŨ
+  // KHO TRẠNG THÁI (STATE)
   // ==========================================
   private usersSubject = new BehaviorSubject<User[]>([]);
   public users$ = this.usersSubject.asObservable();
 
   searchKeyword = '';
-  
-  // ĐOẠN MỚI THÊM: "Microphone" để hứng phím gõ
   private searchSubject = new Subject<string>();
+  private pageSubject = new Subject<number>();
+  private createUserQueueSubject = new Subject<CreateUserRequest>();
   
-  // Dữ liệu dùng để hiển thị ra HTML
   filteredUsers: User[] = [];
 
-  // UI STATE
   isLoading = false;
   errorMessage = '';
-  // SEARCH
-  // PAGINATION
+  
   currentPage = 1;
   totalPages = 1;
 
-  // ADD USER
   isAddUserModalOpen = false;
   isCreatingUser = false;
   createUserError = '';
-  addUserForm = {
-    name: '',
-    job: ''
-  };
+  addUserForm = { name: '', job: '' };
 
-  // EDIT USER
   isEditUserModalOpen = false;
   isUpdatingUser = false;
   updateUserError = '';
   selectedUser: User | null = null;
-  editUserForm = {
-    name: '',
-    job: ''
-  };
+  editUserForm = { name: '', job: '' };
 
   constructor(
     private userService: UserService
@@ -69,19 +62,47 @@ export class UserList implements OnInit , OnDestroy {
   
   // INIT
   ngOnInit(): void {
-    // 1. Vẫn gọi hàm lấy API ban đầu
+
+    // 1. LẮNG NGHE CHUYỂN TRANG
+    this.pageSubject.pipe(
+      switchMap(page => {
+        console.log(`[Pagination] Đang tải trang ${page}... hủy các yêu cầu trang cũ nếu có!`);
+        this.isLoading = true;
+        this.errorMessage = '';
+        
+        return this.userService.getUsers(page).pipe(
+          map(response => ({
+            users: response.data,
+            page: response.page,
+            totalPages: response.total_pages
+          }))
+        );
+      }),
+      takeUntil(this.destroy$) // <--- TỰ HỦY KHI COMPONENT CHẾT
+    ).subscribe({
+      next: (result) => {
+        this.usersSubject.next(result.users); 
+        this.currentPage = result.page;
+        this.totalPages = result.totalPages;
+        this.isLoading = false;
+      },
+      error: (error) => {
+        console.error('[UserList] Failed to load users:', error);
+        this.errorMessage = 'Không thể tải danh sách người dùng. Vui lòng thử lại.';
+        this.isLoading = false;
+      }
+    });
+
     this.loadUsers();
 
-    // 2. LẮNG NGHE SỰ KIỆN TỪ SERVICE (Trạm phát thanh)
-    this.subs.add(
-      this.userService.userUpdated$.subscribe({
+    // 2. LẮNG NGHE TRẠM PHÁT THANH CRUD
+    this.userService.userUpdated$
+      .pipe(takeUntil(this.destroy$)) // <--- TỰ HỦY KHI COMPONENT CHẾT
+      .subscribe({
         next: (event) => {
           console.log('[Trạm phát thanh] Phát hiện User thay đổi:', event);
-          
-          // Lấy dữ liệu hiện tại đang có trong kho
           const currentUsers = this.usersSubject.value; 
 
-          // Biến đổi dữ liệu và NHÉT LẠI VÀO KHO (Cập nhật State)
           if (event.type === 'created') {
             this.usersSubject.next([event.user, ...currentUsers]);
           } 
@@ -94,70 +115,54 @@ export class UserList implements OnInit , OnDestroy {
             this.usersSubject.next(filteredList);
           }
         }
-      })
-    );
+      });
 
-    // 3. LẮNG NGHE KHO TRẠNG THÁI ĐỂ CẬP NHẬT GIAO DIỆN
-    this.subs.add(
+    // 3. LẮNG NGHE KHO TRẠNG THÁI (ĐỂ CẬP NHẬT GIAO DIỆN)
+    this.users$
+      .pipe(takeUntil(this.destroy$)) // <--- TỰ HỦY KHI COMPONENT CHẾT
+      .subscribe(() => {
+        this.onSearch(); 
+      });
+
+    // 4. LẮNG NGHE Ô TÌM KIẾM
     this.searchSubject.pipe(
-      debounceTime(500) // Khúc này là phép thuật: Đợi 500ms im lặng mới chạy tiếp
+      debounceTime(500),
+      distinctUntilChanged(),
+      filter(keyword => keyword.trim().length >= 2),
+      takeUntil(this.destroy$) // <--- TỰ HỦY KHI COMPONENT CHẾT (Luôn đặt ở cuối Pipeline)
     ).subscribe(keyword => {
-      console.log('[Search] Đã ngừng gõ, bắt đầu lọc:', keyword);
+      console.log('[Search] Đã qua cổng filter, bắt đầu lọc:', keyword);
       this.searchKeyword = keyword; 
-      this.onSearch(); // Gọi hàm lọc mảng
-    })
-  );
+      this.onSearch(); 
+    });
+
+    // 5. LẮNG NGHE HÀNG ĐỢI TẠO USER 
+    this.createUserQueueSubject.pipe(
+      concatMap(userReq => {
+        console.log(`[Import Queue] Bắt đầu gọi API tạo: ${userReq.name}...`);
+        return this.userService.createUser(userReq);
+      }),
+      takeUntil(this.destroy$) // <--- TỰ HỦY KHI COMPONENT CHẾT
+    ).subscribe({
+      next: (response) => {
+        console.log(`[Import Queue] ✅ Đã tạo XONG: ${response.name}`);
+      },
+      error: (error) => {
+        console.error(`[Import Queue] ❌ Lỗi tạo user:`, error);
+      }
+    });
   }
+
   onKeywordChange(keyword: string): void {
     this.searchSubject.next(keyword);
   }
 
-  // GET USERS
   loadUsers(): void {
-    console.log(
-      '[UserList] Loading users...'
-    );
-    this.isLoading = true;
-    this.errorMessage = '';
-    this.subs.add( this.userService
-      .getUsers(this.currentPage)
-       .pipe(
-        map(response => ({
-          users: response.data,
-          page: response.page,
-          totalPages: response.total_pages
-        }))
-      )
-      .subscribe({
-        // SUCCESS
-       next: (result) => {
-
-         // ĐỔ DATA VÀO KHO THAY VÌ GÁN MẢNG TRỰC TIẾP
-         this.usersSubject.next(result.users); 
-
-         this.currentPage = result.page;
-         this.totalPages = result.totalPages;
-         this.isLoading = false;
-       },
-        // ERROR
-        error: (error) => {
-          console.error(
-            '[UserList] Failed to load users:',
-            error
-          );
-          this.errorMessage =
-            'Không thể tải danh sách người dùng. Vui lòng thử lại.';
-          this.isLoading = false;
-        }
-      })
-    );
+    this.pageSubject.next(this.currentPage);
   }
 
-  // SEARCH
   onSearch(): void {
     const keyword = this.searchKeyword.trim().toLowerCase();
-    
-    // Lấy dữ liệu trực tiếp từ Kho trạng thái
     const currentUsers = this.usersSubject.value;
 
     if (!keyword) {
@@ -172,207 +177,141 @@ export class UserList implements OnInit , OnDestroy {
     );
   }
 
-  // ==========================================
-  // PAGINATION
-  // ==========================================
   goToPage(page: number): void {
-    if (
-      page < 1 ||
-      page > this.totalPages ||
-      page === this.currentPage
-    ) {
-      return;
-    }
+    if (page < 1 || page > this.totalPages || page === this.currentPage) return;
     this.currentPage = page;
     this.searchKeyword = '';
     this.loadUsers();
   }
 
-  // ==========================================
-  // TRACK BY
-  // ==========================================
-  trackByUserId(
-    index: number,
-    user: User
-  ): number {
+  trackByUserId(index: number, user: User): number {
     return user.id;
   }
 
-  // ==========================================
-  // ADD USER
-  // ==========================================
+  importDemoUsers(): void {
+    const fakeUsers: CreateUserRequest[] = [
+      { name: 'Nguyễn Văn Import 1', job: 'Dev' },
+      { name: 'Trần Thị Import 2', job: 'Test' },
+      { name: 'Lê Văn Import 3', job: 'PM' }
+    ];
+
+    console.log('🚀 Bấm nút Import: Ném cùng lúc 3 user vào hàng đợi!');
+    
+    fakeUsers.forEach(u => {
+      this.createUserQueueSubject.next(u);
+    });
+
+    alert('Đang chạy import tuần tự. Bật Console (F12) để xem concatMap xử lý nhé!');
+  }
+
   addUser(): void {
-    console.log('[UserList] Add user clicked');
-    this.addUserForm = {
-      name: '',
-      job: ''
-    };
+    this.addUserForm = { name: '', job: '' };
     this.createUserError = '';
     this.isAddUserModalOpen = true;
   }
 
   closeAddUserModal(): void {
-    if (this.isCreatingUser) {
-      return;
-    }
+    if (this.isCreatingUser) return;
     this.isAddUserModalOpen = false;
   }
 
+  // KHÔNG CẦN TAKEUNTIL CHO HTTP REQUEST LẺ VÌ NÓ SẼ TỰ COMPLETE
   submitCreateUser(): void {
-    console.log(
-      '[UserList] Creating user:',
-      this.addUserForm
-    );
-
     const name = this.addUserForm.name.trim();
     const job = this.addUserForm.job.trim();
 
-    if (!name) {
-      this.createUserError = 'Vui lòng nhập tên người dùng.';
-      return;
-    }
-    if (!job) {
-      this.createUserError = 'Vui lòng nhập công việc.';
+    if (!name || !job) {
+      this.createUserError = 'Vui lòng nhập đầy đủ thông tin.';
       return;
     }
 
     this.createUserError = '';
     this.isCreatingUser = true;
     
-    this.subs.add(
-    this.userService
-      .createUser({
-        name,
-        job
-      })
-      .subscribe({
-        next: (response) => {
-          console.log('[UserList] User created successfully:', response);
-          this.isAddUserModalOpen = false;
-          this.addUserForm = { name: '', job: '' };
-          this.isCreatingUser = false;
-          alert('Thêm người dùng thành công!');
-        },
-        error: (error) => {
-          console.error('[UserList] Failed to create user:', error);
-          this.createUserError = 'Không thể tạo người dùng. Vui lòng thử lại.';
-          this.isCreatingUser = false;
-        }
-      })
-    );
+    this.userService.createUser({ name, job }).subscribe({
+      next: (response) => {
+        this.isAddUserModalOpen = false;
+        this.addUserForm = { name: '', job: '' };
+        this.isCreatingUser = false;
+        alert('Thêm người dùng thành công!');
+      },
+      error: (error) => {
+        this.createUserError = 'Không thể tạo người dùng. Vui lòng thử lại.';
+        this.isCreatingUser = false;
+      }
+    });
   }
 
-  // ==========================================
-  // EDIT USER
-  // ==========================================
   editUser(user: User): void {
-    console.log('[UserList] Edit user:', user);
     this.selectedUser = user;
     const fullName = `${user.first_name} ${user.last_name}`.trim();
-    this.editUserForm = {
-      name: fullName,
-      job: ''
-    };
+    this.editUserForm = { name: fullName, job: '' };
     this.updateUserError = '';
     this.isEditUserModalOpen = true;
   }
 
   closeEditUserModal(): void {
-    if (this.isUpdatingUser) {
-      return;
-    }
+    if (this.isUpdatingUser) return;
     this.isEditUserModalOpen = false;
-    this.updateUserError = '';
     this.selectedUser = null;
     this.editUserForm = { name: '', job: '' };
   }
   
+  // KHÔNG CẦN TAKEUNTIL CHO HTTP REQUEST LẺ
   submitUpdateUser(): void {
-    if (!this.selectedUser) {
-      return;
-    }
-    console.log('[UserList] Updating user:', this.selectedUser.id);
+    if (!this.selectedUser) return;
+    
     const name = this.editUserForm.name.trim();
     const job = this.editUserForm.job.trim();
     
-    if (!name) {
-      this.updateUserError = 'Vui lòng nhập tên người dùng.';
+    if (!name || !job) {
+      this.updateUserError = 'Vui lòng nhập đầy đủ thông tin.';
       return;
     }
-    if (!job) {
-      this.updateUserError = 'Vui lòng nhập công việc.';
-      return;
-    }
-    this.updateUserError = '';
     this.isUpdatingUser = true;
     
-    this.subs.add(
-    this.userService
-      .updateUser(
-        this.selectedUser.id,
-        { name, job }
-      )
-      .subscribe({
-        next: (response) => {
-          console.log('[UserList] User updated successfully:', response);
-          this.isEditUserModalOpen = false;
-          this.isUpdatingUser = false;
-          this.selectedUser = null;
-          alert('Cập nhật người dùng thành công!');
-        },
-        error: (error) => {
-          console.error('[UserList] Failed to update user:', error);
-          this.updateUserError = 'Không thể cập nhật người dùng. Vui lòng thử lại.';
-          this.isUpdatingUser = false;
-        }
-      })
-    );
+    this.userService.updateUser(this.selectedUser.id, { name, job }).subscribe({
+      next: (response) => {
+        this.isEditUserModalOpen = false;
+        this.isUpdatingUser = false;
+        this.selectedUser = null;
+        alert('Cập nhật người dùng thành công!');
+      },
+      error: (error) => {
+        this.updateUserError = 'Không thể cập nhật người dùng. Vui lòng thử lại.';
+        this.isUpdatingUser = false;
+      }
+    });
   }
 
-  // ==========================================
-  // DELETE USER
-  // ==========================================
+  // KHÔNG CẦN TAKEUNTIL CHO HTTP REQUEST LẺ
   deleteUser(user: User): void {
-    console.log('[UserList] Delete user:', user);
     const fullName = `${user.first_name} ${user.last_name}`;
-    const confirmed = confirm(`Bạn có chắc chắn muốn xóa người dùng "${fullName}" không?`);
-
-    if (!confirmed) {
-      return;
-    }
+    if (!confirm(`Bạn có chắc chắn muốn xóa người dùng "${fullName}" không?`)) return;
 
     this.isLoading = true;
     this.errorMessage = '';
     
-    this.subs.add(
-    this.userService
-      .deleteUser(user.id)
-      .subscribe({
-        next: () => {
-          console.log('[UserList] User deleted successfully:', user.id);
-          this.isLoading = false;
-          alert(`Đã xóa người dùng "${fullName}" thành công!`);
-        },
-        error: (error) => {
-          console.error('[UserList] Failed to delete user:', error);
-          this.errorMessage = 'Không thể xóa người dùng. Vui lòng thử lại.';
-          this.isLoading = false;
-        }
-      })
-    );
+    this.userService.deleteUser(user.id).subscribe({
+      next: () => {
+        this.isLoading = false;
+        alert(`Đã xóa người dùng "${fullName}" thành công!`);
+      },
+      error: (error) => {
+        this.errorMessage = 'Không thể xóa người dùng. Vui lòng thử lại.';
+        this.isLoading = false;
+      }
+    });
   }
 
-  // ==========================================
-  // IMAGE ERROR
-  // ==========================================
-  handleImageError(
-    event: Event
-  ): void {
+  handleImageError(event: Event): void {
     const image = event.target as HTMLImageElement;
     image.src = 'assets/default-avatar.png';
   }
   
+  // KÍCH HOẠT NGÒI NỔ KHI COMPONENT BỊ HỦY
   ngOnDestroy(): void {
-      this.subs.unsubscribe();
+      this.destroy$.next();
+      this.destroy$.complete();
   }
 }
